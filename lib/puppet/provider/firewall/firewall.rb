@@ -703,8 +703,10 @@ class Puppet::Provider::Firewall::Firewall
     rules.each do |rule|
       names << rule[:name]
     end
-    raise ArgumentError, 'Duplicate names have been found within your Firewalls. This prevents the module from working correctly and must be manually resolved.' if names.length != names.uniq.length
-    # Verify that the current order of the retrieved puppet rules is correct
+    if names.length != names.uniq.length 
+      duplicates =  names.group_by(&:itself).select { |k, v| v.size > 1 }.keys.join("\n")
+      raise ArgumentError, "Duplicate names have been found within your Firewalls. This prevents the module from working correctly and must be manually resolved.\nDuplicates are:\n#{duplicates}."
+    end
   end
 
   # Certain attributes need custom logic to ensure that they are returning the correct information
