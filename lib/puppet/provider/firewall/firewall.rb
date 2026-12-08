@@ -1088,3 +1088,85 @@ class Puppet::Provider::Firewall::Firewall
     sorted_rules.index(name) + 1 + unnamed_offset
   end
 end
+
+# ---------------------------------------------------------------------------
+# LOCAL PATCH: cache iptables-save / ip6tables-save output within a run.
+#
+# Upstream (resource_api rewrite, v7+) calls get_rules -- and therefore a full
+# iptables-save + ip6tables-save -- once per firewall resource, plus once more
+# for every create/update (insert_order). See upstream issue #1214.
+#
+# This memoizes get_rules per (basic, protocols) and throws the cache away
+#   * whenever this provider changes a rule (create/update/delete), and
+#   * after FIREWALL_GET_RULES_CACHE_TTL seconds (default 300), so a
+#     long-running puppet agent daemon never carries state into the next run.
+# Set FIREWALL_GET_RULES_CACHE_TTL=0 to disable the cache entirely.
+#
+# Append this block to the END of lib/puppet/provider/firewall/firewall.rb.
+# ---------------------------------------------------------------------------
+module PuppetX
+  module Firewall
+    # Caching wrapper around Puppet::Provider::Firewall::Firewall.get_rules
+    module GetRulesCache
+      @cache = {}
+      @stamp = nil
+
+      class << self
+        def ttl
+          Integer(ENV.fetch('FIREWALL_GET_RULES_CACHE_TTL', '300'))
+        rescue ArgumentError
+          300
+        end
+
+        def fetch(key)
+          return yield if ttl <= 0
+
+          now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+          clear! if @stamp.nil? || now - @stamp > ttl
+          @stamp ||= now
+          @cache[key] = yield unless @cache.key?(key)
+          # Hand out a deep copy so callers can't mutate the cached rules.
+          Marshal.load(Marshal.dump(@cache[key]))
+        end
+
+        def clear!
+          @cache = {}
+          @stamp = nil
+        end
+      end
+
+      # Prepended to the provider's singleton class
+      module ClassMethods
+        def get_rules(context, basic, protocols = ['IPv4', 'IPv6'])
+          key = [basic ? true : false, Array(protocols).map(&:to_s).sort]
+          PuppetX::Firewall::GetRulesCache.fetch(key) { super }
+        end
+      end
+
+      # Prepended to the provider instances: any write invalidates the cache
+      module InstanceMethods
+        def create(*args)
+          super
+        ensure
+          PuppetX::Firewall::GetRulesCache.clear!
+        end
+
+        def update(*args)
+          super
+        ensure
+          PuppetX::Firewall::GetRulesCache.clear!
+        end
+
+        def delete(*args)
+          super
+        ensure
+          PuppetX::Firewall::GetRulesCache.clear!
+        end
+      end
+    end
+  end
+end
+
+Puppet::Provider::Firewall::Firewall.singleton_class.prepend(PuppetX::Firewall::GetRulesCache::ClassMethods)
+Puppet::Provider::Firewall::Firewall.prepend(PuppetX::Firewall::GetRulesCache::InstanceMethods)
+# --------------------------- END LOCAL PATCH -------------------------------

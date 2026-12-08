@@ -79,3 +79,10 @@ end
 shared_context 'when RedHat 8' do
   let(:facts) { on_supported_os['redhat-8-x86_64'] }
 end
+
+# LOCAL PATCH: never let the get_rules cache leak between examples
+RSpec.configure do |c|
+  c.before(:each) do
+    PuppetX::Firewall::GetRulesCache.clear! if defined?(PuppetX::Firewall::GetRulesCache)
+  end
+end
